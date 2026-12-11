@@ -1,0 +1,412 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>BlackHole Universe</title>
+    <link rel="stylesheet" href="/app.css" />
+</head>
+<body>
+    <div class="app-shell">
+        <header class="topbar">
+            <div class="brand">
+                <div class="logo">BH</div>
+                <div>
+                    <div class="brand-title">BLACKHOLE UNIVERSE</div>
+                    <div class="brand-sub">real-time cosmic simulation</div>
+                </div>
+            </div>
+            <div class="topbar-right">
+                <span class="pill live-pill"><span class="dot"></span> LIVE</span>
+                <a class="pill link-pill" href="/api/state" target="_blank" rel="noreferrer">API</a>
+            </div>
+        </header>
+
+        <main class="content" id="content">
+            <div class="loading">Loading universe state...</div>
+        </main>
+
+        <footer class="footer">
+            <span>Engine keeps running in-process. Dashboard reads immutable snapshots.</span>
+        </footer>
+    </div>
+
+    <script>
+        const content = document.getElementById("content");
+        let latest = null;
+
+        const EPOCH_DESCRIPTIONS = {
+            "Inflation": "Space expands rapidly; matter is just forming.",
+            "Nucleosynthesis": "Light elements are forged from primordial particles.",
+            "Recombination": "Atoms form and the universe becomes transparent.",
+            "First Stars": "Gravity ignites the first stars and planets take shape.",
+            "Chemistry": "Molecules grow more complex; organic chemistry emerges.",
+            "Life": "Habitable worlds can seed the first living cells.",
+            "Evolution": "Species diversify across different planets."
+        };
+
+        function formatTemp(t) {
+            if (t >= 1_000_000) return formatSci(t) + " K";
+            if (t >= 10_000) return Math.round(t).toLocaleString("en-US") + " K";
+            return Math.round(t).toLocaleString("en-US") + " K";
+        }
+
+        function formatSci(t) {
+            const exponent = Math.floor(Math.log10(t));
+            const mantissa = t / Math.pow(10, exponent);
+            return mantissa.toFixed(1) + "E+" + exponent;
+        }
+
+        function pct(v) {
+            const clamped = Math.min(1, Math.max(0, Number(v) || 0));
+            return Math.round(clamped * 100) + "%";
+        }
+
+        function escapeHtml(value) {
+            return String(value ?? "")
+                .replace(/&/g, "&amp;")
+                .replace(/</g, "&lt;")
+                .replace(/>/g, "&gt;")
+                .replace(/"/g, "&quot;")
+                .replace(/'/g, "&#39;");
+        }
+
+        function starTagClass(kind) {
+            switch (kind) {
+                case "Neutron Star": return "tag-neutron";
+                case "Red Giant": return "tag-giant";
+                case "White Dwarf": return "tag-dwarf";
+                case "Protostar": return "tag-proto";
+                default: return "tag-star";
+            }
+        }
+
+        function planetTagClass(type) {
+            switch (type) {
+                case "Ocean": return "tag-ocean";
+                case "Rocky": return "tag-rocky";
+                case "Desert": return "tag-desert";
+                case "Gas Giant": return "tag-gas";
+                case "Ice World": return "tag-ice";
+                case "Volcanic": return "tag-volcanic";
+                default: return "tag-rocky";
+            }
+        }
+
+        function gridLines() {
+            let svg = "";
+            for (let i = 0; i <= 4; i++) {
+                const y = 10 + i * 55;
+                svg += `<line x1="0" y1="${y}" x2="1000" y2="${y}" stroke="rgba(148,163,184,0.10)" stroke-width="1" />`;
+            }
+            return svg;
+        }
+
+        function polyline(values, color) {
+            if (!values || values.length < 2) return "";
+            let max = 1;
+            for (const value of values) {
+                if (value > max) max = value;
+            }
+            max *= 1.1;
+
+            const points = values.map((value, index) => {
+                const x = (index / (values.length - 1)) * 1000.0;
+                const clamped = Math.min(max, Math.max(0, value));
+                const y = 240.0 - (clamped / max) * 220.0;
+                return `${x.toFixed(1)},${y.toFixed(1)}`;
+            }).join(" ");
+
+            return `<polyline fill="none" stroke="${color}" stroke-width="2.2" points="${points}" />`;
+        }
+
+        function render(snap) {
+            if (!snap || !snap.counts) {
+                content.innerHTML = '<div class="loading">Waiting for the first snapshot...</div>';
+                return;
+            }
+
+            const counts = snap.counts;
+            const env = snap.environment;
+            const history = snap.history || [];
+            const epochs = (snap.epochs || []).map((name, index) => {
+                const cls = index < snap.epochIndex
+                    ? "epoch-node done"
+                    : (index === snap.epochIndex ? "epoch-node active" : "epoch-node");
+                return `<div class="${cls}">
+                    <span class="epoch-num">${index + 1}</span>
+                    <span class="epoch-label">${escapeHtml(name)}</span>
+                </div>`;
+            }).join("");
+
+            const starRows = (snap.stars || []).slice(0, 20).map((star) => {
+                const rowClass = String(star.kind).includes("Neutron") ? "row-neutron" : "";
+                const life = star.lifeBearingPlanetCount > 0 ? `🟢 ${star.lifeBearingPlanetCount}` : "-";
+                return `<tr class="${rowClass}">
+                    <td>${escapeHtml(star.name)}</td>
+                    <td><span class="tag ${starTagClass(star.kind)}">${escapeHtml(star.kind)}</span></td>
+                    <td>${Number(star.mass).toFixed(2)}</td>
+                    <td>${Math.round(star.surfaceTemperatureK)}</td>
+                    <td>${star.planetCount}</td>
+                    <td>${life}</td>
+                </tr>`;
+            }).join("");
+
+            const planetRows = (snap.planets || []).slice(0, 24).map((planet) => {
+                const rowClass = planet.hasLife
+                    ? "row-life"
+                    : (planet.habitabilityScore >= 0.35 ? "row-habitable" : "");
+                const life = planet.hasLife
+                    ? `${planet.cellCount} cells / ${planet.speciesCount} sp.`
+                    : (planet.habitabilityScore >= 0.35 ? "ready" : "-");
+                return `<tr class="${rowClass}">
+                    <td>${escapeHtml(planet.name)}</td>
+                    <td class="muted">${escapeHtml(planet.starName)}</td>
+                    <td><span class="tag ${planetTagClass(planet.planetType)}">${escapeHtml(planet.planetType)}</span></td>
+                    <td>${Math.round(planet.surfaceTemperatureK)}K</td>
+                    <td>${pct(planet.water)}</td>
+                    <td>${pct(planet.oxygen)}</td>
+                    <td>${pct(planet.habitabilityScore)}</td>
+                    <td>${life}</td>
+                </tr>`;
+            }).join("");
+
+            const populationRows = (snap.populations || []).slice(0, 30).map((population) => {
+                const roleClass = population.isProducer
+                    ? "tag-producer"
+                    : (population.trophicLevel === "Carnivore" ? "tag-predator" : "tag-herb");
+                return `<tr>
+                    <td>${escapeHtml(population.name)}</td>
+                    <td>${escapeHtml(population.planetName)} <span class="muted">(${escapeHtml(population.planetType)})</span></td>
+                    <td><span class="tag ${planetTagClass(population.planetType)}">${escapeHtml(population.planetType)}</span></td>
+                    <td><span class="tag ${roleClass}">${escapeHtml(population.trophicLevel)}</span></td>
+                    <td>${population.count}</td>
+                    <td>${population.generation}</td>
+                    <td>${Number(population.averageFitness).toFixed(1)}</td>
+                </tr>`;
+            }).join("");
+
+            const eventRows = (snap.events || []).slice(0, 18).map((event) => `
+                <div class="event">
+                    <div class="event-age">${Number(event.universeAge).toFixed(1)} Myr</div>
+                    <div class="event-msg">${escapeHtml(event.message)}</div>
+                </div>`).join("");
+
+            const atoms = history.map((point) => Number(point.atoms));
+            const molecules = history.map((point) => Number(point.molecules));
+            const cells = history.map((point) => Number(point.cells));
+            const species = history.map((point) => Number(point.species) * 20.0);
+            const habitable = history.map((point) => Number(point.habitablePlanets) * 30.0);
+
+            const captured = new Date(snap.capturedAtUtc);
+            const capturedText = Number.isNaN(captured.getTime())
+                ? "-"
+                : captured.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
+
+            content.innerHTML = `
+            <section class="hero">
+                <div class="hero-left">
+                    <div class="eyebrow">CURRENT EPOCH</div>
+                    <div class="epoch-name">${escapeHtml(snap.epoch)}</div>
+                    <div class="epoch-sub">${escapeHtml(EPOCH_DESCRIPTIONS[snap.epoch] || "The universe evolves.")}</div>
+                    <div class="epoch-rail">${epochs}</div>
+                </div>
+                <div class="hero-right">
+                    <div class="stat">
+                        <div class="stat-label">UNIVERSE AGE</div>
+                        <div class="stat-value">${Number(snap.age).toFixed(1)} <small>Myr</small></div>
+                    </div>
+                    <div class="stat">
+                        <div class="stat-label">TEMPERATURE</div>
+                        <div class="stat-value">${formatTemp(snap.temperature)}</div>
+                    </div>
+                    <div class="stat">
+                        <div class="stat-label">SCALE FACTOR</div>
+                        <div class="stat-value">${Number(snap.scaleFactor).toFixed(3)}</div>
+                    </div>
+                    <div class="stat">
+                        <div class="stat-label">REDSHIFT (z)</div>
+                        <div class="stat-value">${Number(snap.redshift).toFixed(2)}</div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="kpis">
+                <div class="kpi"><div class="kpi-label">Matter</div><div class="kpi-value">${counts.matter}</div><div class="kpi-sub">particles</div></div>
+                <div class="kpi"><div class="kpi-label">Atoms</div><div class="kpi-value">${counts.atoms}</div><div class="kpi-sub">formed</div></div>
+                <div class="kpi"><div class="kpi-label">Molecules</div><div class="kpi-value">${counts.molecules}</div><div class="kpi-sub">${counts.organicMolecules} organic</div></div>
+                <div class="kpi accent-cyan"><div class="kpi-label">Stars</div><div class="kpi-value">${counts.stars}</div><div class="kpi-sub">${counts.neutronStars} neutron</div></div>
+                <div class="kpi accent-blue"><div class="kpi-label">Planets</div><div class="kpi-value">${counts.planets}</div><div class="kpi-sub">${counts.habitablePlanets} habitable</div></div>
+                <div class="kpi accent-violet"><div class="kpi-label">Black Holes</div><div class="kpi-value">${counts.blackHoles}</div><div class="kpi-sub">singularities</div></div>
+                <div class="kpi accent-green"><div class="kpi-label">Life</div><div class="kpi-value">${counts.cells}</div><div class="kpi-sub">${counts.species} species</div></div>
+                <div class="kpi accent-amber"><div class="kpi-label">Total Mass</div><div class="kpi-value">${Number(counts.totalMass).toFixed(0)}</div><div class="kpi-sub">sim units</div></div>
+            </section>
+
+            <section class="grid-2">
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Cosmic trends</h2>
+                        <span class="muted">last ${history.length} samples</span>
+                    </div>
+                    <div class="chart-legend">
+                        <span class="lg"><i style="background:#60a5fa"></i>Atoms</span>
+                        <span class="lg"><i style="background:#a78bfa"></i>Molecules</span>
+                        <span class="lg"><i style="background:#4ade80"></i>Cells</span>
+                        <span class="lg"><i style="background:#f472b6"></i>Species</span>
+                        <span class="lg"><i style="background:#fbbf24"></i>Habitable planets</span>
+                    </div>
+                    <svg class="chart" viewBox="0 0 1000 260" preserveAspectRatio="none">
+                        <rect x="0" y="0" width="1000" height="260" fill="transparent" />
+                        ${gridLines()}
+                        ${polyline(atoms, "#60a5fa")}
+                        ${polyline(molecules, "#a78bfa")}
+                        ${polyline(cells, "#4ade80")}
+                        ${polyline(species, "#f472b6")}
+                        ${polyline(habitable, "#fbbf24")}
+                    </svg>
+                    <div class="chart-note muted">Species and habitable-planet lines are scaled for visibility.</div>
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Environment</h2>
+                        <span class="muted">global averages</span>
+                    </div>
+                    <div class="env-grid">
+                        <div class="env-item">
+                            <div class="env-row"><span>Habitability</span><span>${pct(env.habitability)}</span></div>
+                            <div class="bar"><div class="bar-fill cyan" style="width:${pct(env.habitability)}"></div></div>
+                        </div>
+                        <div class="env-item">
+                            <div class="env-row"><span>Water</span><span>${pct(env.water)}</span></div>
+                            <div class="bar"><div class="bar-fill blue" style="width:${pct(env.water)}"></div></div>
+                        </div>
+                        <div class="env-item">
+                            <div class="env-row"><span>Oxygen</span><span>${pct(env.oxygen)}</span></div>
+                            <div class="bar"><div class="bar-fill green" style="width:${pct(env.oxygen)}"></div></div>
+                        </div>
+                        <div class="env-item">
+                            <div class="env-row"><span>Radiation</span><span>${pct(env.radiation)}</span></div>
+                            <div class="bar"><div class="bar-fill rose" style="width:${pct(env.radiation)}"></div></div>
+                        </div>
+                        <div class="env-item">
+                            <div class="env-row"><span>Resources</span><span>${Number(env.resourceLevel).toFixed(0)}</span></div>
+                            <div class="bar"><div class="bar-fill amber" style="width:${pct(env.resourceLevel / 5000.0)}"></div></div>
+                        </div>
+                    </div>
+                    <div class="env-meta">
+                        <div><span class="muted">Carrying capacity</span><strong>${Number(env.carryingCapacity).toFixed(0)}</strong></div>
+                        <div><span class="muted">Global temp</span><strong>${formatTemp(env.temperature)}</strong></div>
+                        <div><span class="muted">Life started</span><strong>${snap.lifeStarted ? "Yes" : "Not yet"}</strong></div>
+                    </div>
+                </div>
+            </section>
+
+            <section class="grid-2">
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Stars &amp; compact objects</h2>
+                        <span class="muted">${(snap.stars || []).length} shown</span>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Name</th>
+                                    <th>Type</th>
+                                    <th>Mass</th>
+                                    <th>Temp (K)</th>
+                                    <th>Planets</th>
+                                    <th>Life worlds</th>
+                                </tr>
+                            </thead>
+                            <tbody>${starRows}</tbody>
+                        </table>
+                    </div>
+                    ${(snap.stars || []).length === 0 ? '<div class="empty">No stars yet.</div>' : ""}
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Planets</h2>
+                        <span class="muted">habitable worlds highlighted</span>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Planet</th>
+                                    <th>Star</th>
+                                    <th>Type</th>
+                                    <th>Temp</th>
+                                    <th>Water</th>
+                                    <th>O2</th>
+                                    <th>Habit.</th>
+                                    <th>Life</th>
+                                </tr>
+                            </thead>
+                            <tbody>${planetRows}</tbody>
+                        </table>
+                    </div>
+                    ${(snap.planets || []).length === 0 ? '<div class="empty">No planets yet.</div>' : ""}
+                </div>
+            </section>
+
+            <section class="grid-2">
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Species by planet</h2>
+                        <span class="muted">shows where each species lives</span>
+                    </div>
+                    <div class="table-wrap">
+                        <table>
+                            <thead>
+                                <tr>
+                                    <th>Species</th>
+                                    <th>Planet</th>
+                                    <th>Type</th>
+                                    <th>Role</th>
+                                    <th>Pop</th>
+                                    <th>Gen</th>
+                                    <th>Avg fitness</th>
+                                </tr>
+                            </thead>
+                            <tbody>${populationRows}</tbody>
+                        </table>
+                    </div>
+                    ${(snap.populations || []).length === 0 ? '<div class="empty">No life detected yet. Life emerges when a habitable planet cools enough and organic molecules are present.</div>' : ""}
+                </div>
+
+                <div class="panel">
+                    <div class="panel-header">
+                        <h2>Event log</h2>
+                        <span class="muted">latest milestones</span>
+                    </div>
+                    <div class="events">
+                        ${eventRows}
+                        ${(snap.events || []).length === 0 ? '<div class="empty">No events yet.</div>' : ""}
+                    </div>
+                </div>
+            </section>
+
+            <div class="footnote muted">Tick ${snap.tick} • Updated ${capturedText} • Auto-refresh 1s</div>`;
+        }
+
+        async function refresh() {
+            try {
+                const response = await fetch("/api/state", { cache: "no-store" });
+                if (!response.ok) throw new Error("HTTP " + response.status);
+                latest = await response.json();
+                render(latest);
+            } catch (error) {
+                if (!latest) {
+                    content.innerHTML = '<div class="loading">Waiting for the simulation to publish state...</div>';
+                }
+            }
+        }
+
+        refresh();
+        setInterval(refresh, 1000);
+    </script>
+</body>
+</html>
