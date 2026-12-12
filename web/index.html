@@ -120,6 +120,491 @@
             return `<polyline fill="none" stroke="${color}" stroke-width="2.2" points="${points}" />`;
         }
 
+        let focusMode = "overview";
+        let showTrails = true;
+        const mapTrails = [];
+        const MAX_TRAIL_FRAMES = 18;
+
+        function clamp01(value) {
+            return Math.min(1, Math.max(0, Number(value) || 0));
+        }
+
+        function readPosition(position) {
+            if (!position) return null;
+
+            let x;
+            let y;
+
+            if (Array.isArray(position)) {
+                x = Number(position[0]);
+                y = Number(position[2]);
+            } else if (typeof position === "object") {
+                x = Number(position.x);
+                y = Number(position.z);
+            } else {
+                return null;
+            }
+
+            return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+        }
+
+        function collectMapPositions(snap, mode) {
+            const points = [];
+            const add = (items, filter) => {
+                if (!Array.isArray(items)) return;
+                for (const item of items) {
+                    if (filter && !filter(item)) continue;
+                    const point = readPosition(item.position);
+                    if (point) points.push(point);
+                }
+            };
+
+            const planets = snap.planets || [];
+            const stars = snap.stars || [];
+            const cells = snap.cells || [];
+
+            if (mode === "life") {
+                const lifePlanetIds = new Set();
+                for (const planet of planets) {
+                    if (planet.hasLife || planet.cellCount > 0) lifePlanetIds.add(planet.id);
+                }
+                for (const cell of cells) lifePlanetIds.add(cell.planetId);
+
+                add(planets, (planet) => lifePlanetIds.has(planet.id) || planet.hasLife);
+                add(cells);
+                add(stars, (star) => planets.some(
+                    (planet) => planet.hasLife && planet.starName === star.name
+                ));
+
+                if (points.length === 0) {
+                    add(planets, (planet) => Number(planet.habitabilityScore) >= 0.35);
+                    add(stars);
+                }
+
+                return points;
+            }
+
+            add(stars);
+            add(planets);
+            add(snap.blackHoles);
+            add(snap.matter);
+            add(snap.atoms);
+            add(cells);
+            return points;
+        }
+
+        function computeMapBounds(snap) {
+            const mode = focusMode;
+            const points = collectMapPositions(snap, mode);
+
+            if (points.length === 0) {
+                return {
+                    minX: -50, maxX: 50, minY: -50, maxY: 50, mode,
+                    empty: mode === "life",
+                };
+            }
+
+            let minX = Infinity;
+            let maxX = -Infinity;
+            let minY = Infinity;
+            let maxY = -Infinity;
+
+            for (const point of points) {
+                if (point.x < minX) minX = point.x;
+                if (point.x > maxX) maxX = point.x;
+                if (point.y < minY) minY = point.y;
+                if (point.y > maxY) maxY = point.y;
+            }
+
+            const centerX = (minX + maxX) / 2;
+            const centerY = (minY + maxY) / 2;
+            let span = Math.max(maxX - minX, maxY - minY, mode === "life" ? 16 : 20);
+            span *= mode === "life" ? 1.6 : 1.2;
+
+            return {
+                minX: centerX - span / 2,
+                maxX: centerX + span / 2,
+                minY: centerY - span / 2,
+                maxY: centerY + span / 2,
+                mode,
+                empty: false,
+            };
+        }
+
+        function mapStarColor(kind) {
+            const text = String(kind);
+            if (text.includes("Neutron")) return "#9be7ff";
+            if (text.includes("White Dwarf")) return "#cfe9ff";
+            if (text.includes("Red Giant")) return "#ff8f7a";
+            if (text.includes("Protostar")) return "#ffb86b";
+            return "#ffe08a";
+        }
+
+        function mapAtomColor(element) {
+            switch (element) {
+                case "H": return "rgba(130, 220, 255, 0.62)";
+                case "He": return "rgba(255, 220, 140, 0.62)";
+                case "C": return "rgba(180, 255, 160, 0.58)";
+                case "N": return "rgba(170, 150, 255, 0.62)";
+                case "O": return "rgba(120, 200, 255, 0.66)";
+                case "Fe": return "rgba(255, 150, 140, 0.62)";
+                default: return "rgba(180, 200, 220, 0.5)";
+            }
+        }
+
+        function formatCompact(value) {
+            if (!Number.isFinite(value)) return "-";
+            const abs = Math.abs(value);
+            if (abs >= 1e9) return (value / 1e9).toFixed(2) + "B";
+            if (abs >= 1e6) return (value / 1e6).toFixed(2) + "M";
+            if (abs >= 1e4) return (value / 1e3).toFixed(1) + "k";
+            if (abs >= 1000) return Math.round(value).toLocaleString("en-US");
+            if (abs >= 10) return value.toFixed(1);
+            if (abs >= 1) return value.toFixed(2);
+            return "0";
+        }
+
+        function pushMapTrails(snap) {
+            const frame = [];
+
+            for (const planet of snap.planets || []) {
+                const point = readPosition(planet.position);
+                if (!point) continue;
+                frame.push({
+                    x: point.x,
+                    y: point.y,
+                    kind: planet.hasLife || Number(planet.habitabilityScore) >= 0.35 ? "hab" : "planet",
+                });
+            }
+
+            for (const star of snap.stars || []) {
+                const point = readPosition(star.position);
+                if (!point) continue;
+                frame.push({ x: point.x, y: point.y, kind: "star" });
+            }
+
+            mapTrails.push(frame);
+            while (mapTrails.length > MAX_TRAIL_FRAMES) mapTrails.shift();
+        }
+
+        function drawMap(snap) {
+            const canvas = document.getElementById("universe-canvas");
+            if (!canvas || !snap) return;
+
+            const ctx = canvas.getContext("2d");
+            const width = canvas.width;
+            const height = canvas.height;
+            ctx.clearRect(0, 0, width, height);
+
+            const background = ctx.createLinearGradient(0, 0, 0, height);
+            background.addColorStop(0, "#0a1020");
+            background.addColorStop(0.55, "#09131a");
+            background.addColorStop(1, "#060a10");
+            ctx.fillStyle = background;
+            ctx.fillRect(0, 0, width, height);
+
+            const glowA = ctx.createRadialGradient(
+                width * 0.2, height * 0.25, 10,
+                width * 0.2, height * 0.25, width * 0.35
+            );
+            glowA.addColorStop(0, "rgba(80, 180, 255, 0.10)");
+            glowA.addColorStop(1, "rgba(80, 180, 255, 0)");
+            ctx.fillStyle = glowA;
+            ctx.fillRect(0, 0, width, height);
+
+            const glowB = ctx.createRadialGradient(
+                width * 0.8, height * 0.7, 10,
+                width * 0.8, height * 0.7, width * 0.3
+            );
+            glowB.addColorStop(0, "rgba(255, 140, 120, 0.08)");
+            glowB.addColorStop(1, "rgba(255, 140, 120, 0)");
+            ctx.fillStyle = glowB;
+            ctx.fillRect(0, 0, width, height);
+
+            ctx.save();
+            ctx.strokeStyle = "rgba(120, 150, 180, 0.06)";
+            ctx.lineWidth = 1;
+            const grid = 64;
+            for (let x = 0; x <= width; x += grid) {
+                ctx.beginPath();
+                ctx.moveTo(x + 0.5, 0);
+                ctx.lineTo(x + 0.5, height);
+                ctx.stroke();
+            }
+            for (let y = 0; y <= height; y += grid) {
+                ctx.beginPath();
+                ctx.moveTo(0, y + 0.5);
+                ctx.lineTo(width, y + 0.5);
+                ctx.stroke();
+            }
+            ctx.restore();
+
+            const bounds = computeMapBounds(snap);
+            const pad = 36;
+            const spanX = bounds.maxX - bounds.minX || 1;
+            const spanY = bounds.maxY - bounds.minY || 1;
+            const scale = Math.min(
+                (width - pad * 2) / spanX,
+                (height - pad * 2) / spanY
+            );
+            const offsetX = (width - spanX * scale) / 2;
+            const offsetY = (height - spanY * scale) / 2;
+
+            const project = (position) => {
+                const point = readPosition(position);
+                if (!point) return null;
+                return {
+                    x: offsetX + (point.x - bounds.minX) * scale,
+                    y: height - (offsetY + (point.y - bounds.minY) * scale),
+                };
+            };
+
+            const projectXY = (x, y) => ({
+                x: offsetX + (x - bounds.minX) * scale,
+                y: height - (offsetY + (y - bounds.minY) * scale),
+            });
+
+            if (bounds.mode === "overview") {
+                const origin = projectXY(0, 0);
+                ctx.save();
+                ctx.strokeStyle = "rgba(124, 199, 192, 0.10)";
+                ctx.lineWidth = 1;
+                ctx.beginPath();
+                ctx.moveTo(origin.x + 0.5, 0);
+                ctx.lineTo(origin.x + 0.5, height);
+                ctx.stroke();
+                ctx.beginPath();
+                ctx.moveTo(0, origin.y + 0.5);
+                ctx.lineTo(width, origin.y + 0.5);
+                ctx.stroke();
+                ctx.restore();
+            }
+
+            if (showTrails && mapTrails.length > 1) {
+                for (let index = 0; index < mapTrails.length; index++) {
+                    const alpha = ((index + 1) / mapTrails.length) * 0.18;
+                    for (const trail of mapTrails[index]) {
+                        const point = projectXY(trail.x, trail.y);
+                        if (point.x < -10 || point.x > width + 10 || point.y < -10 || point.y > height + 10) continue;
+                        if (trail.kind === "star") ctx.fillStyle = `rgba(255, 220, 120, ${alpha})`;
+                        else if (trail.kind === "hab") ctx.fillStyle = `rgba(120, 240, 170, ${alpha})`;
+                        else ctx.fillStyle = `rgba(120, 170, 255, ${alpha * 0.8})`;
+                        ctx.fillRect(point.x - 1, point.y - 1, 2, 2);
+                    }
+                }
+            }
+
+            for (const matter of snap.matter || []) {
+                const point = project(matter.position);
+                if (!point) continue;
+                const size = Math.max(0.5, Math.min(2.5, Number(matter.mass) * 0.7));
+                ctx.fillStyle = "rgba(170, 160, 255, 0.45)";
+                ctx.fillRect(point.x - size / 2, point.y - size / 2, size, size);
+            }
+
+            for (const atom of snap.atoms || []) {
+                const point = project(atom.position);
+                if (!point) continue;
+                ctx.fillStyle = mapAtomColor(atom.element);
+                ctx.fillRect(point.x - 1, point.y - 1, 2, 2);
+            }
+
+            ctx.save();
+            ctx.strokeStyle = "rgba(120, 160, 210, 0.07)";
+            ctx.lineWidth = 1;
+            for (const planet of snap.planets || []) {
+                const star = (snap.stars || []).find((candidate) => candidate.name === planet.starName);
+                if (!star) continue;
+                const starPoint = project(star.position);
+                if (!starPoint) continue;
+                const orbitRadius = Number(planet.orbitRadius) * scale;
+                if (orbitRadius < 2 || orbitRadius > 2000) continue;
+                ctx.beginPath();
+                ctx.arc(starPoint.x, starPoint.y, orbitRadius, 0, Math.PI * 2);
+                ctx.stroke();
+            }
+            ctx.restore();
+
+            for (const planet of snap.planets || []) {
+                const point = project(planet.position);
+                if (!point) continue;
+
+                const habitability = clamp01(planet.habitabilityScore);
+                const hasLife = Boolean(planet.hasLife);
+                let color = "#6fb7ff";
+                if (hasLife) color = "#66f0a8";
+                else if (habitability >= 0.35) color = "#7de3a0";
+                else if (Number(planet.surfaceTemperatureK) > 500) color = "#ffb27a";
+                else if (Number(planet.surfaceTemperatureK) < 180) color = "#9cc8ff";
+
+                const radius = hasLife ? 4.2 : (habitability >= 0.35 ? 3.4 : 2.6);
+
+                if (hasLife) {
+                    const glow = ctx.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius * 4);
+                    glow.addColorStop(0, "rgba(100, 255, 170, 0.45)");
+                    glow.addColorStop(1, "rgba(100, 255, 170, 0)");
+                    ctx.fillStyle = glow;
+                    ctx.beginPath();
+                    ctx.arc(point.x, point.y, radius * 4, 0, Math.PI * 2);
+                    ctx.fill();
+                }
+
+                ctx.beginPath();
+                ctx.fillStyle = color;
+                ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+                ctx.fill();
+
+                if (habitability >= 0.2) {
+                    ctx.beginPath();
+                    ctx.strokeStyle = hasLife
+                        ? "rgba(140, 255, 200, 0.55)"
+                        : "rgba(140, 210, 255, 0.25)";
+                    ctx.lineWidth = 1;
+                    ctx.arc(point.x, point.y, radius + 2, 0, Math.PI * 2);
+                    ctx.stroke();
+                }
+
+                if (bounds.mode === "life" && hasLife) {
+                    ctx.fillStyle = "rgba(210, 245, 225, 0.85)";
+                    ctx.font = '11px "Segoe UI", system-ui, sans-serif';
+                    ctx.fillText(planet.name, point.x + 7, point.y - 7);
+                }
+            }
+
+            for (const cell of snap.cells || []) {
+                const point = project(cell.position);
+                if (!point) continue;
+                ctx.fillStyle = cell.isProducer
+                    ? "rgba(120, 255, 170, 0.9)"
+                    : "rgba(255, 170, 120, 0.9)";
+                ctx.fillRect(point.x - 1.5, point.y - 1.5, 3, 3);
+            }
+
+            for (const star of snap.stars || []) {
+                const point = project(star.position);
+                if (!point) continue;
+
+                const color = mapStarColor(star.kind);
+                const radius = Math.max(3.2, Math.min(8.5, 2.5 + Math.sqrt(Number(star.mass) || 1) * 0.9));
+                const glow = ctx.createRadialGradient(point.x, point.y, 0, point.x, point.y, radius * 4.5);
+                glow.addColorStop(0, color);
+                glow.addColorStop(0.18, color);
+                glow.addColorStop(1, "rgba(255, 224, 138, 0)");
+                ctx.globalAlpha = 0.35;
+                ctx.fillStyle = glow;
+                ctx.beginPath();
+                ctx.arc(point.x, point.y, radius * 4.5, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.globalAlpha = 1;
+
+                ctx.beginPath();
+                ctx.fillStyle = color;
+                ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.beginPath();
+                ctx.fillStyle = "rgba(255, 255, 255, 0.7)";
+                ctx.arc(point.x - radius * 0.25, point.y - radius * 0.25, Math.max(0.8, radius * 0.25), 0, Math.PI * 2);
+                ctx.fill();
+            }
+
+            for (const blackHole of snap.blackHoles || []) {
+                const point = project(blackHole.position);
+                if (!point) continue;
+
+                const radius = Math.max(5, Math.min(20, 4 + (Number(blackHole.radius) || 1) * 1.5));
+                const glow = ctx.createRadialGradient(point.x, point.y, radius * 0.4, point.x, point.y, radius * 3.2);
+                glow.addColorStop(0, "rgba(255, 120, 120, 0.28)");
+                glow.addColorStop(0.5, "rgba(255, 170, 90, 0.10)");
+                glow.addColorStop(1, "rgba(255, 120, 120, 0)");
+                ctx.fillStyle = glow;
+                ctx.beginPath();
+                ctx.arc(point.x, point.y, radius * 3.2, 0, Math.PI * 2);
+                ctx.fill();
+
+                ctx.save();
+                ctx.translate(point.x, point.y);
+                ctx.rotate(-0.35);
+                ctx.strokeStyle = "rgba(255, 170, 140, 0.55)";
+                ctx.lineWidth = 1.2;
+                ctx.beginPath();
+                ctx.ellipse(0, 0, radius * 1.8, radius * 0.7, 0, 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+
+                ctx.beginPath();
+                ctx.fillStyle = "#0b0b0f";
+                ctx.strokeStyle = "#ffb0a0";
+                ctx.lineWidth = 1.5;
+                ctx.arc(point.x, point.y, radius, 0, Math.PI * 2);
+                ctx.fill();
+                ctx.stroke();
+            }
+
+            ctx.save();
+            ctx.fillStyle = "rgba(210, 225, 240, 0.72)";
+            ctx.font = '12px "Segoe UI", system-ui, sans-serif';
+            ctx.fillText(
+                bounds.mode === "life"
+                    ? "Focus: life situations (alt target)"
+                    : "Focus: overview",
+                12,
+                20
+            );
+            ctx.fillStyle = "rgba(180, 195, 210, 0.55)";
+            ctx.font = '11px "Segoe UI", system-ui, sans-serif';
+            ctx.fillText("span ~" + formatCompact(spanX) + " units", 12, height - 12);
+            ctx.restore();
+
+            const focusNote = document.getElementById("focus-note");
+            if (focusNote) {
+                if (bounds.mode === "life") {
+                    const lifePlanets = (snap.planets || []).filter((planet) => planet.hasLife).length;
+                    if (lifePlanets > 0) {
+                        focusNote.textContent = "Life focus: tracking " + lifePlanets
+                            + " life-bearing planet" + (lifePlanets === 1 ? "" : "s")
+                            + " and sampled cells.";
+                    } else {
+                        focusNote.textContent = "Life focus: no life yet. Showing habitable candidates until life emerges.";
+                    }
+                } else {
+                    focusNote.textContent = "Overview mode: showing the whole simulation in real time.";
+                }
+            }
+
+            const sampleNote = document.getElementById("sample-note");
+            if (sampleNote) {
+                sampleNote.textContent = "Sampled view: "
+                    + (snap.matter || []).length + " matter · "
+                    + (snap.atoms || []).length + " atoms · "
+                    + (snap.cells || []).length + " cells shown";
+            }
+
+            const mapSpan = document.getElementById("map-span");
+            if (mapSpan) {
+                mapSpan.textContent = "Span ~" + formatCompact(spanX) + " units";
+            }
+        }
+
+        function bindMapControls(snap) {
+            const select = document.getElementById("focus-select");
+            if (select) {
+                select.addEventListener("change", () => {
+                    focusMode = select.value;
+                    mapTrails.length = 0;
+                    drawMap(snap);
+                });
+            }
+
+            const trails = document.getElementById("toggle-trails");
+            if (trails) {
+                trails.addEventListener("change", () => {
+                    showTrails = trails.checked;
+                    drawMap(snap);
+                });
+            }
+        }
+
         function render(snap) {
             if (!snap || !snap.counts) {
                 content.innerHTML = '<div class="loading">Waiting for the first snapshot...</div>';
@@ -240,6 +725,46 @@
                 <div class="kpi accent-violet"><div class="kpi-label">Black Holes</div><div class="kpi-value">${counts.blackHoles}</div><div class="kpi-sub">singularities</div></div>
                 <div class="kpi accent-green"><div class="kpi-label">Life</div><div class="kpi-value">${counts.cells}</div><div class="kpi-sub">${counts.species} species</div></div>
                 <div class="kpi accent-amber"><div class="kpi-label">Total Mass</div><div class="kpi-value">${Number(counts.totalMass).toFixed(0)}</div><div class="kpi-sub">sim units</div></div>
+            </section>
+
+            <section class="panel map-panel">
+                <div class="panel-header">
+                    <div>
+                        <h2>Cosmic map</h2>
+                        <span class="muted">Real-time top-down view of stars, worlds, matter, atoms and life.</span>
+                    </div>
+                    <div class="map-controls">
+                        <label class="map-control">
+                            <span>Focus</span>
+                            <select id="focus-select" class="select-input">
+                                <option value="overview"${focusMode === "overview" ? " selected" : ""}>Overview</option>
+                                <option value="life"${focusMode === "life" ? " selected" : ""}>Follow life (alt target)</option>
+                            </select>
+                        </label>
+                        <label class="map-control checkbox">
+                            <input type="checkbox" id="toggle-trails"${showTrails ? " checked" : ""} />
+                            <span>Trails</span>
+                        </label>
+                    </div>
+                </div>
+                <div class="map-legend">
+                    <span class="lg"><i class="swatch star"></i>Star</span>
+                    <span class="lg"><i class="swatch planet"></i>Planet</span>
+                    <span class="lg"><i class="swatch habitable"></i>Habitable</span>
+                    <span class="lg"><i class="swatch matter"></i>Matter</span>
+                    <span class="lg"><i class="swatch atom"></i>Atoms</span>
+                    <span class="lg"><i class="swatch producer"></i>Producer cell</span>
+                    <span class="lg"><i class="swatch consumer"></i>Consumer cell</span>
+                    <span class="lg"><i class="swatch blackhole"></i>Black hole</span>
+                </div>
+                <div class="canvas-wrap">
+                    <canvas id="universe-canvas" width="960" height="560" aria-label="Universe visualization" role="img"></canvas>
+                </div>
+                <div class="map-footer">
+                    <span class="muted" id="sample-note">Showing a sampled view for performance.</span>
+                    <span class="muted" id="map-span">-</span>
+                </div>
+                <div class="focus-note" id="focus-note">Overview mode: showing the whole simulation in real time.</div>
             </section>
 
             <section class="grid-2">
@@ -390,6 +915,10 @@
             </section>
 
             <div class="footnote muted">Tick ${snap.tick} • Updated ${capturedText} • Auto-refresh 1s</div>`;
+
+            bindMapControls(snap);
+            pushMapTrails(snap);
+            drawMap(snap);
         }
 
         async function refresh() {

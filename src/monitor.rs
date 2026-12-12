@@ -1,6 +1,7 @@
 //! Immutable snapshots shared between the simulation and the web dashboard.
 
 use crate::universe_rules::EPOCH_NAMES;
+use crate::vec3::Vec3;
 use crate::world::WorldState;
 use crate::{ecology::Biodiversity, storage::EventLogger, universe_rules::UniverseRules};
 use chrono::{DateTime, Utc};
@@ -58,6 +59,31 @@ pub struct PopulationDto {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub struct MatterPointDto {
+    pub id: i32,
+    pub mass: f64,
+    pub position: Vec3,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AtomPointDto {
+    pub id: i32,
+    pub element: String,
+    pub position: Vec3,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CellPointDto {
+    pub id: i32,
+    pub planet_id: i32,
+    pub is_producer: bool,
+    pub position: Vec3,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StarDto {
     pub id: i32,
     pub name: String,
@@ -68,6 +94,7 @@ pub struct StarDto {
     pub luminosity: f64,
     pub planet_count: usize,
     pub life_bearing_planet_count: usize,
+    pub position: Vec3,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -88,6 +115,7 @@ pub struct PlanetDto {
     pub has_life: bool,
     pub cell_count: usize,
     pub species_count: usize,
+    pub position: Vec3,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -95,9 +123,11 @@ pub struct PlanetDto {
 pub struct BlackHoleDto {
     pub id: i32,
     pub mass: f64,
+    pub radius: f64,
     pub schwarzschild_radius: f64,
     pub hawking_temperature: f64,
     pub formed_at_age: f64,
+    pub position: Vec3,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -146,6 +176,9 @@ pub struct UniverseSnapshot {
     pub planets: Vec<PlanetDto>,
     pub populations: Vec<PopulationDto>,
     pub black_holes: Vec<BlackHoleDto>,
+    pub matter: Vec<MatterPointDto>,
+    pub atoms: Vec<AtomPointDto>,
+    pub cells: Vec<CellPointDto>,
     pub events: Vec<EventDto>,
     pub history: Vec<HistoryPoint>,
 }
@@ -155,6 +188,9 @@ const MAX_POPULATIONS: usize = 120;
 const MAX_EVENTS: usize = 60;
 const MAX_STARS: usize = 60;
 const MAX_PLANETS: usize = 120;
+const MAX_MATTER_SAMPLE: usize = 300;
+const MAX_ATOM_SAMPLE: usize = 200;
+const MAX_CELL_SAMPLE: usize = 200;
 
 pub struct UniverseMonitor {
     history: VecDeque<HistoryPoint>,
@@ -255,6 +291,7 @@ fn capture(
                 luminosity: star.luminosity,
                 planet_count: planet_list.len(),
                 life_bearing_planet_count: life_planets,
+                position: star.position,
             }
         })
         .collect();
@@ -310,6 +347,7 @@ fn capture(
                 has_life: planet.has_life || cell_count > 0,
                 cell_count,
                 species_count,
+                position: planet.position,
             }
         })
         .collect();
@@ -353,9 +391,48 @@ fn capture(
         .map(|black_hole| BlackHoleDto {
             id: black_hole.id,
             mass: black_hole.mass,
+            radius: black_hole.radius(),
             schwarzschild_radius: black_hole.schwarzschild_radius(),
             hawking_temperature: black_hole.hawking_temperature(),
             formed_at_age: black_hole.formed_at_age,
+            position: black_hole.position,
+        })
+        .collect();
+
+    let matter = world
+        .matter
+        .iter()
+        .filter(|matter| matter.alive)
+        .take(MAX_MATTER_SAMPLE)
+        .map(|matter| MatterPointDto {
+            id: matter.id,
+            mass: matter.mass,
+            position: matter.position,
+        })
+        .collect();
+
+    let atoms = world
+        .atoms
+        .iter()
+        .filter(|atom| atom.alive)
+        .take(MAX_ATOM_SAMPLE)
+        .map(|atom| AtomPointDto {
+            id: atom.id,
+            element: atom.symbol().to_string(),
+            position: atom.position,
+        })
+        .collect();
+
+    let cells = world
+        .cells
+        .iter()
+        .filter(|cell| cell.alive)
+        .take(MAX_CELL_SAMPLE)
+        .map(|cell| CellPointDto {
+            id: cell.id,
+            planet_id: cell.planet_id,
+            is_producer: cell.is_producer,
+            position: cell.position,
         })
         .collect();
 
@@ -407,6 +484,9 @@ fn capture(
         planets,
         populations,
         black_holes,
+        matter,
+        atoms,
+        cells,
         events,
         history: history.iter().cloned().collect(),
     }

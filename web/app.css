@@ -168,6 +168,40 @@ tbody tr:hover { background: rgba(96,165,250,0.05); }
 .empty { padding: 20px 4px; color: var(--muted); font-size: 13px; }
 .footnote { padding: 4px 2px; font-size: 11px; font-family: var(--mono); }
 
+/* Cosmic map */
+.map-panel { display: flex; flex-direction: column; gap: 12px; }
+.map-controls { display: flex; align-items: center; gap: 16px; flex-wrap: wrap; }
+.map-control { display: inline-flex; align-items: center; gap: 8px; color: var(--muted); font-size: 11px; letter-spacing: 0.06em; text-transform: uppercase; }
+.map-control.checkbox { cursor: pointer; }
+.select-input {
+  padding: 7px 10px; border-radius: 9px; border: 1px solid var(--border);
+  background: rgba(6, 10, 21, 0.85); color: var(--text); font-family: var(--mono);
+  font-size: 12px; text-transform: none; letter-spacing: 0; cursor: pointer;
+}
+.select-input:focus { outline: none; border-color: rgba(94, 234, 212, 0.55); }
+.map-control input[type="checkbox"] { accent-color: var(--cyan); cursor: pointer; }
+.map-legend { display: flex; flex-wrap: wrap; gap: 14px; font-size: 11px; color: var(--muted); }
+.map-legend .lg i.swatch { width: 10px; height: 10px; border-radius: 3px; box-shadow: 0 0 8px rgba(255, 255, 255, 0.08); }
+.swatch.star { background: #ffe08a; }
+.swatch.planet { background: #6fb7ff; }
+.swatch.habitable { background: #7de3a0; }
+.swatch.matter { background: #aa9fff; }
+.swatch.atom { background: #82dcff; }
+.swatch.producer { background: #78ffaa; }
+.swatch.consumer { background: #ffaa78; }
+.swatch.blackhole { background: #ffb0a0; }
+.canvas-wrap {
+  position: relative; border-radius: 12px; overflow: hidden;
+  border: 1px solid rgba(148, 163, 184, 0.12); background: #060a10;
+}
+.canvas-wrap canvas { display: block; width: 100%; height: auto; }
+.map-footer { display: flex; justify-content: space-between; gap: 12px; flex-wrap: wrap; font-size: 11px; font-family: var(--mono); }
+.focus-note {
+  padding: 9px 12px; border-radius: 10px; font-size: 12px;
+  color: #bfeee7; border: 1px solid rgba(94, 234, 212, 0.16);
+  background: rgba(45, 212, 191, 0.06);
+}
+
 /* Responsive */
 @media (max-width: 1200px) {
   .kpis { grid-template-columns: repeat(4, minmax(0,1fr)); }

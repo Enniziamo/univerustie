@@ -45,7 +45,19 @@ If that port is busy, the next free port in `5080-5089` is used; the
 actual URL is printed on startup. The page polls `/api/state` once per
 second and shows the current epoch, temperature, tick, entity counts,
 live charts, environment gauges, black holes, dominant species and the
-event log. `/api/health` returns a tiny health/status payload.
+event log.
+
+It also includes a real-time cosmic map with two focus modes:
+
+- **Overview** — frames the whole simulation (stars, planets, matter,
+  atoms, cells and black holes).
+- **Follow life (alt target)** — frames life-bearing planets and their
+  sampled cells, falling back to habitable candidates until life
+  emerges.
+
+The map samples matter, atoms and cells to keep each snapshot small, and
+the API exposes the same positions. `/api/health` returns a tiny
+health/status payload.
 
 The dashboard binds to `127.0.0.1` only and has no external JavaScript
 or CSS dependencies. Disable it or change the port in `src/config.rs`:
